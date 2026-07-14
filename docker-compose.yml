@@ -1,0 +1,103 @@
+services:
+  postgres:
+    image: postgis/postgis:15-3.3
+    container_name: fd_postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: fooddelivery
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d fooddelivery"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: fd_redis
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  django:
+    build: ./backend
+    container_name: fd_django_dev
+    command: python manage.py runserver 0.0.0.0:8000
+    volumes:
+      - ./backend:/app
+    ports:
+      - "8000:8000"
+    env_file: .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=core.settings.development
+      - DATABASE_URL=postgis://postgres:postgres@postgres:5432/fooddelivery
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  fastapi:
+    build: ./tracking
+    container_name: fd_fastapi_dev
+    command: uvicorn tracking.main:app --reload --host 0.0.0.0 --port 8001
+    volumes:
+      - ./:/app
+    ports:
+      - "8001:8001"
+    env_file: .env
+    environment:
+      - CORE_API_URL=http://django:8000
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  celery-worker:
+    build: ./backend
+    container_name: fd_celery_worker_dev
+    command: celery -A core worker -l info -Q default,high_priority,low_priority
+    volumes:
+      - ./backend:/app
+    env_file: .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=core.settings.development
+      - DATABASE_URL=postgis://postgres:postgres@postgres:5432/fooddelivery
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery-beat:
+    build: ./backend
+    container_name: fd_celery_beat_dev
+    command: celery -A core beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    volumes:
+      - ./backend:/app
+    env_file: .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=core.settings.development
+      - DATABASE_URL=postgis://postgres:postgres@postgres:5432/fooddelivery
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
